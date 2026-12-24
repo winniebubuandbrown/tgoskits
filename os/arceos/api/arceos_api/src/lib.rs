@@ -90,6 +90,10 @@ pub mod stdio {
 
 /// Multi-threading management.
 pub mod task {
+    pub use ax_runtime::task::sched::{
+        DeadlineFlags, DeadlinePolicy, FairMode, Nice, RtPriority, SchedulePolicy,
+    };
+
     define_api_type! {
         pub type AxTaskHandle;
         pub type AxWaitQueueHandle;
@@ -121,6 +125,16 @@ pub mod task {
             name: alloc::string::String,
             stack_size: usize
         ) -> AxTaskHandle;
+        /// Spawns a task with its scheduling policy set before it becomes runnable.
+        ///
+        /// Returns policy validation, admission, or resource allocation errors.
+        /// `SchedulePolicy::KernelStop` is reserved for runtime service threads.
+        pub fn ax_spawn_with_policy(
+            f: impl FnOnce() + Send + 'static,
+            name: alloc::string::String,
+            stack_size: usize,
+            policy: SchedulePolicy,
+        ) -> crate::ApiResult<AxTaskHandle>;
         /// Waits for the given task to exit, and returns its exit code (the
         /// argument of [`ax_exit`]).
         #[track_caller]

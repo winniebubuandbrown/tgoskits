@@ -71,12 +71,33 @@ cfg_task! {
     where
         F: FnOnce() + Send + 'static,
     {
-        let inner = ax_runtime::thread::builder(name).stack_size(stack_size).spawn(f)
-            .unwrap_or_else(|error| panic!("failed to spawn task: {error}"));
-        AxTaskHandle {
+        ax_spawn_with_policy(f, name, stack_size, crate::task::SchedulePolicy::default())
+            .unwrap_or_else(|error| panic!("failed to spawn task: {error}"))
+    }
+
+    pub fn ax_spawn_with_policy<F>(
+        f: F,
+        name: alloc::string::String,
+        stack_size: usize,
+        policy: crate::task::SchedulePolicy,
+    ) -> crate::ApiResult<AxTaskHandle>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        if matches!(policy, crate::task::SchedulePolicy::KernelStop) {
+            return Err(crate::ApiError::OperationNotSupported);
+        }
+        let inner = task_result(
+            ax_runtime::thread::builder(name)
+                .stack_size(stack_size)
+                .policy(policy)
+                .spawn(f),
+            "spawn task",
+        )?;
+        Ok(AxTaskHandle {
             id: inner.id().as_u64(),
             inner,
-        }
+        })
     }
 
     #[track_caller]

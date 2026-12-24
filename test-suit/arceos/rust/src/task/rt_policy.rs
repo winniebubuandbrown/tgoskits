@@ -73,20 +73,16 @@ fn higher_priority_wake_preempts_current() {
     WAKE_RAN.store(false, Ordering::Release);
     assert!(ax_set_current_affinity(AxCpuMask::one_shot(0)).is_ok());
 
-    let worker = thread::spawn(|| {
-        assert!(ax_set_current_affinity(AxCpuMask::one_shot(0)).is_ok());
-        let current = current_thread_id().expect("RT wakee must have a thread identity");
-        ax_std::os::arceos::task::thread::ThreadHandle::lookup(current)
-            .and_then(|thread| {
-                thread.set_policy(SchedulePolicy::fifo(
-                    RtPriority::new(80).expect("priority 80 must be valid"),
-                ))
-            })
-            .expect("RT wakee must enter FIFO policy");
-        WAKE_READY.store(true, Ordering::Release);
-        api::ax_wait_queue_wait_until(&WAKE_WAIT, || WAKE_GO.load(Ordering::Acquire), None);
-        WAKE_RAN.store(true, Ordering::Release);
-    });
+    let worker = ax_std::thread::Builder::new()
+        .name("fifo-created-wakee".into())
+        .policy(SchedulePolicy::fifo(RtPriority::new(80).unwrap()))
+        .spawn(|| {
+            assert!(ax_set_current_affinity(AxCpuMask::one_shot(0)).is_ok());
+            WAKE_READY.store(true, Ordering::Release);
+            api::ax_wait_queue_wait_until(&WAKE_WAIT, || WAKE_GO.load(Ordering::Acquire), None);
+            WAKE_RAN.store(true, Ordering::Release);
+        })
+        .expect("application Builder must create the FIFO wakee");
 
     wait_until(
         || WAKE_READY.load(Ordering::Acquire),
@@ -116,6 +112,7 @@ fn higher_priority_wake_preempts_current() {
         wait_for_preemption(|| WAKE_RAN.load(Ordering::Acquire)),
         "a higher-priority FIFO wakee did not preempt a runnable lower-priority FIFO task"
     );
+    println!("FIFO_APP_PREEMPT_OK cpu=0 wakee_priority=80 controller_priority=10");
 
     ax_std::os::arceos::task::thread::ThreadHandle::lookup(current)
         .and_then(|thread| thread.set_policy(SchedulePolicy::fair(Nice::ZERO, FairMode::Normal)))
@@ -317,6 +314,34 @@ fn promoted_fifo_keeps_running_after_one_period() -> crate::TestResult {
 }
 
 pub fn run() -> crate::TestResult {
+    let invalid_rr = ax_std::thread::Builder::new()
+        .policy(SchedulePolicy::RoundRobin {
+            priority: RtPriority::new(50).unwrap(),
+            quantum_ns: 0,
+        })
+        .spawn(|| panic!("an invalid RR thread must never become runnable"));
+    assert!(matches!(
+        invalid_rr,
+        Err(ax_std::StdError::Api(
+            ax_std::os::arceos::api::ApiError::Task(
+                ax_std::os::arceos::task::thread::TaskError::InvalidRoundRobinQuantum
+            )
+        ))
+    ));
+    assert!(matches!(
+        ax_std::thread::Builder::new()
+            .policy(SchedulePolicy::KernelStop)
+            .spawn(|| panic!("an application must not create a CPU stopper")),
+        Err(ax_std::StdError::Api(
+            ax_std::os::arceos::api::ApiError::OperationNotSupported
+        ))
+    ));
+    let default = ax_std::thread::spawn(|| {
+        api::ax_set_current_priority(0).expect("default threads must retain Fair scheduling");
+        17
+    });
+    assert_eq!(default.join().unwrap(), 17);
+    higher_priority_wake_preempts_current();
     round_robin::run()?;
     let cpu_count = ax_std::os::arceos::task::sched::cpu_topology_len().unwrap();
     assert!(
@@ -324,7 +349,6 @@ pub fn run() -> crate::TestResult {
         "task-rt-policy requires at least three CPUs"
     );
     tick_accounting::run(cpu_count);
-    higher_priority_wake_preempts_current();
     preempted_rt_donor_is_pushed_to_a_lower_priority_cpu(cpu_count);
     promoted_fifo_keeps_running_after_one_period()?;
     set_current_thread_affinity(CpuSet::all(cpu_count))

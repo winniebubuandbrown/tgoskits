@@ -6,6 +6,7 @@ use alloc::{string::String, sync::Arc};
 use core::{cell::UnsafeCell, num::NonZeroU64};
 
 use ax_api::task::{self as api, AxTaskHandle};
+pub use ax_api::task::{DeadlineFlags, DeadlinePolicy, FairMode, Nice, RtPriority, SchedulePolicy};
 
 use crate::{StdError, StdResult};
 
@@ -49,6 +50,7 @@ pub struct Builder {
     name: Option<String>,
     // The size of the stack for the spawned thread in bytes
     stack_size: Option<usize>,
+    policy: Option<SchedulePolicy>,
 }
 
 impl Builder {
@@ -58,6 +60,7 @@ impl Builder {
         Builder {
             name: None,
             stack_size: None,
+            policy: None,
         }
     }
 
@@ -70,6 +73,18 @@ impl Builder {
     /// Sets the size of the stack (in bytes) for the new thread.
     pub fn stack_size(mut self, size: usize) -> Builder {
         self.stack_size = Some(size);
+        self
+    }
+
+    /// Sets the scheduling policy before the new thread becomes runnable.
+    ///
+    /// The default is [`SchedulePolicy::default()`], without inheriting the
+    /// caller's policy. Real-time priorities range from 1 to 99, with larger
+    /// values taking precedence. Round-robin quanta are nonzero nanoseconds.
+    /// [`SchedulePolicy::KernelStop`] is reserved for runtime service threads.
+    /// Invalid policies or failed admission are reported by [`Self::spawn`].
+    pub fn policy(mut self, policy: SchedulePolicy) -> Builder {
+        self.policy = Some(policy);
         self
     }
 
@@ -113,7 +128,8 @@ impl Builder {
             drop(their_packet);
         };
 
-        let task = api::ax_spawn(main, name, stack_size);
+        let task =
+            api::ax_spawn_with_policy(main, name, stack_size, self.policy.unwrap_or_default())?;
         Ok(JoinHandle {
             thread: Thread::from_id(task.id()),
             native: task,
